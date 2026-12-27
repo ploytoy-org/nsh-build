@@ -103,6 +103,7 @@ fn validate_host_port(host_port: &str, raw: &str) -> Result<()> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyOptions {
+    pub open: bool,
     pub host: String,
     pub port: u16,
     pub nsh_port: Option<u16>,
@@ -146,6 +147,7 @@ pub fn parse_options(args: &[OsString]) -> Result<Option<ProxyOptions>> {
     }
 
     let mut host = DEFAULT_PROXY_HOST.to_owned();
+    let mut open = false;
     let mut port = DEFAULT_PROXY_PORT;
     let mut nsh_port: Option<u16> = None;
     let mut rules = Vec::new();
@@ -162,6 +164,9 @@ pub fn parse_options(args: &[OsString]) -> Result<Option<ProxyOptions>> {
             i += 2;
         } else if let Some(val) = token.strip_prefix("--proxy=") {
             rules.push(ProxyRule::parse(val)?);
+            i += 1;
+        } else if token == "--open" {
+            open = true;
             i += 1;
         } else if token == "--port" {
             let val = head.get(i + 1).context("--port 缺少端口号")?;
@@ -211,6 +216,7 @@ pub fn parse_options(args: &[OsString]) -> Result<Option<ProxyOptions>> {
     rules.sort_by_key(|a| std::cmp::Reverse(a.prefix.len()));
 
     Ok(Some(ProxyOptions {
+        open,
         host,
         port,
         nsh_port,
@@ -268,6 +274,7 @@ fn allocate_free_port(avoid: u16) -> Result<u16> {
 
 #[derive(Clone, Debug)]
 struct ProxyDisplay {
+    open_pending: Arc<AtomicBool>,
     host: String,
     port: u16,
     nsh_port: u16,
@@ -275,16 +282,30 @@ struct ProxyDisplay {
 }
 
 impl ProxyDisplay {
-    fn browser_host(&self) -> &str {
-        if self.is_wildcard_bind() {
-            "127.0.0.1"
-        } else {
-            &self.host
+    fn new(options: &ProxyOptions, nsh_port: u16) -> Self {
+        Self {
+            open_pending: Arc::new(AtomicBool::new(options.open)),
+            host: options.host.clone(),
+            port: options.port,
+            nsh_port,
+            rules: options.rules.clone(),
         }
     }
 
+    fn browser_url(&self) -> String {
+        let host = match self.host.parse::<IpAddr>() {
+            Ok(IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1".to_owned(),
+            Ok(IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_owned(),
+            Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
+            _ => self.host.clone(),
+        };
+        format!("http://{host}:{}/", self.port)
+    }
+
     fn is_wildcard_bind(&self) -> bool {
-        self.host == "0.0.0.0" || self.host == "::"
+        self.host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_unspecified())
     }
 
     fn rules_summary(&self) -> String {
@@ -297,9 +318,19 @@ impl ProxyDisplay {
 }
 
 /// 改写 `nsh run --target web` 的浏览器打开提示，让终端直接展示正确的代理入口地址。
-fn rewrite_nsh_line(line: &str, cfg: &ProxyDisplay) -> Option<String> {
+fn rewrite_nsh_line(
+    line: &str,
+    cfg: &ProxyDisplay,
+    open: impl FnOnce(&str) -> io::Result<()>,
+) -> Option<String> {
     let nsh_suffix = format!(":{}", cfg.nsh_port);
-    if line.contains("open in a browser:") && line.contains(&nsh_suffix) {
+    if let Some((_, prompt)) = line.split_once("open in a browser:")
+        && let Some((_, address)) = prompt.split_once("http://")
+        && address
+            .split(['/', ' ', '\r', '\n', '\x1b'])
+            .next()
+            .is_some_and(|host| host.ends_with(&nsh_suffix))
+    {
         let ending = if line.ends_with("\r\n") {
             "\r\n"
         } else if line.ends_with('\n') {
@@ -307,10 +338,15 @@ fn rewrite_nsh_line(line: &str, cfg: &ProxyDisplay) -> Option<String> {
         } else {
             ""
         };
-        let host = cfg.browser_host();
+        let url = cfg.browser_url();
+        // stdout 和 stderr 共用一次打开机会，热更新和打开失败都不重试。
+        if cfg.open_pending.swap(false, Ordering::Relaxed)
+            && let Err(err) = open(&url)
+        {
+            eprintln!("无法自动打开浏览器（{err}），请手动访问 {url}");
+        }
         return Some(format!(
-            "→ open in a browser: http://{host}:{}/{ending}  proxy: {}, ui -> http://127.0.0.1:{}{ending}",
-            cfg.port,
+            "→ open in a browser: {url}{ending}  proxy: {}, ui -> http://127.0.0.1:{}{ending}",
             cfg.rules_summary(),
             cfg.nsh_port
         ));
@@ -326,28 +362,25 @@ fn rewrite_nsh_line(line: &str, cfg: &ProxyDisplay) -> Option<String> {
 }
 
 pub fn run(root: &Path, options: ProxyOptions) -> Result<ExitCode> {
-    let bind_addr = format!("{}:{}", options.host, options.port);
-    let listener = TcpListener::bind(&bind_addr)
-        .with_context(|| format!("开发代理无法监听 http://{bind_addr}/，请检查端口是否被占用"))?;
+    let listener = TcpListener::bind((options.host.as_str(), options.port)).with_context(|| {
+        format!(
+            "开发代理无法在 {} 监听端口 {}，请检查端口是否被占用",
+            options.host, options.port
+        )
+    })?;
 
     let nsh_port = match options.nsh_port {
         Some(p) => p,
         None => allocate_free_port(options.port)?,
     };
     let nsh_upstream = format!("127.0.0.1:{nsh_port}");
-    let display = ProxyDisplay {
-        host: options.host.clone(),
-        port: options.port,
-        nsh_port,
-        rules: options.rules.clone(),
-    };
+    let display = ProxyDisplay::new(&options, nsh_port);
 
-    let server = ProxyServer::start(listener, options.rules.clone(), nsh_upstream)?;
+    let server = ProxyServer::start(listener, options.rules, nsh_upstream)?;
 
     eprintln!(
-        "› nsh run · web (proxy http://{}:{}/ · {}, ui -> http://127.0.0.1:{})",
-        display.browser_host(),
-        display.port,
+        "› nsh run · web (proxy {} · {}, ui -> http://127.0.0.1:{})",
+        display.browser_url(),
         display.rules_summary(),
         display.nsh_port
     );
@@ -368,11 +401,16 @@ pub fn run(root: &Path, options: ProxyOptions) -> Result<ExitCode> {
     let stderr = child.stderr.take();
 
     let d1 = display.clone();
-    let out_thread =
-        stdout.map(|pipe| thread::spawn(move || forward_output(pipe, io::stdout(), &d1)));
-    let d2 = display.clone();
-    let err_thread =
-        stderr.map(|pipe| thread::spawn(move || forward_output(pipe, io::stderr(), &d2)));
+    let out_thread = stdout.map(|pipe| {
+        thread::spawn(move || {
+            forward_output(pipe, io::stdout(), &d1, |url| open::that_detached(url))
+        })
+    });
+    let err_thread = stderr.map(|pipe| {
+        thread::spawn(move || {
+            forward_output(pipe, io::stderr(), &display, |url| open::that_detached(url))
+        })
+    });
 
     let status = child.wait().context("等待 nsh 退出失败")?;
     if let Some(t) = out_thread {
@@ -386,7 +424,12 @@ pub fn run(root: &Path, options: ProxyOptions) -> Result<ExitCode> {
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
 }
 
-fn forward_output<R: Read, W: Write>(reader: R, mut writer: W, cfg: &ProxyDisplay) {
+fn forward_output<R: Read, W: Write>(
+    reader: R,
+    mut writer: W,
+    cfg: &ProxyDisplay,
+    mut open: impl FnMut(&str) -> io::Result<()>,
+) {
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
     loop {
@@ -394,7 +437,7 @@ fn forward_output<R: Read, W: Write>(reader: R, mut writer: W, cfg: &ProxyDispla
         match buf_reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                if let Some(out) = rewrite_nsh_line(&line, cfg) {
+                if let Some(out) = rewrite_nsh_line(&line, cfg, &mut open) {
                     let _ = writer.write_all(out.as_bytes());
                     let _ = writer.flush();
                 }
@@ -868,8 +911,90 @@ mod tests {
     }
 
     #[test]
+    fn proxy_consumes_open_only_before_separator() {
+        let opts = parse_options(&os(&[
+            "--open",
+            "--proxy=/api=127.0.0.1:19999",
+            "--",
+            "--open",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(opts.nsh_args, os(&["--open"]));
+    }
+
+    #[test]
+    fn proxy_opens_once_on_matching_ready_message_across_streams() {
+        let opts = parse_options(&os(&[
+            "--host=0.0.0.0",
+            "--port=9999",
+            "--proxy=/api=127.0.0.1:19999",
+            "--open",
+        ]))
+        .unwrap()
+        .unwrap();
+        let cfg = ProxyDisplay::new(&opts, 8790);
+        let mut urls = Vec::new();
+        let mut log = Vec::new();
+        let early = "building\n  on this network: http://192.168.1.5:8790/\n→ open in a browser: http://127.0.0.1:87901/\n";
+        forward_output(early.as_bytes(), &mut log, &cfg, |_| panic!("尚未就绪"));
+        let ready = "→ open in a browser: http://127.0.0.1:8790/\r\n";
+        for stream in [cfg.clone(), cfg] {
+            forward_output(ready.as_bytes(), &mut log, &stream, |url| {
+                urls.push(url.to_owned());
+                Err(io::Error::other("浏览器不可用"))
+            });
+        }
+        assert_eq!(urls, ["http://127.0.0.1:9999/"]);
+        assert_eq!(
+            String::from_utf8(log)
+                .unwrap()
+                .matches("http://127.0.0.1:9999/")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn proxy_does_not_open_by_default_or_for_forwarded_flag() {
+        for tail in [&[][..], &["--", "--open"][..]] {
+            let mut args = os(&["--proxy=/api=127.0.0.1:19999"]);
+            args.extend(os(tail));
+            let opts = parse_options(&args).unwrap().unwrap();
+            let cfg = ProxyDisplay::new(&opts, 8790);
+            forward_output(
+                b"open in a browser: http://127.0.0.1:8790/\n".as_slice(),
+                io::sink(),
+                &cfg,
+                |_| panic!("未启用自动打开"),
+            );
+        }
+    }
+
+    #[test]
+    fn proxy_browser_url_brackets_ipv6_and_uses_matching_loopback() {
+        for (host, expected) in [("::", "http://[::1]:5173/"), ("::1", "http://[::1]:5173/")] {
+            let opts = parse_options(&os(&["--host", host, "--proxy=/api=127.0.0.1:19999"]))
+                .unwrap()
+                .unwrap();
+            let cfg = ProxyDisplay::new(&opts, 8790);
+            let mut log = Vec::new();
+            forward_output(
+                b"open in a browser: http://localhost:8790/\n".as_slice(),
+                &mut log,
+                &cfg,
+                |_| unreachable!(),
+            );
+            assert!(String::from_utf8(log).unwrap().contains(expected));
+        }
+    }
+
+    #[test]
     fn rewrites_nsh_browser_and_network_urls() {
+        let rewrite_nsh_line =
+            |line: &str, cfg: &ProxyDisplay| super::rewrite_nsh_line(line, cfg, |_| unreachable!());
         let local_cfg = ProxyDisplay {
+            open_pending: Arc::new(AtomicBool::new(false)),
             host: "127.0.0.1".into(),
             port: 5173,
             nsh_port: 18799,

@@ -354,6 +354,7 @@ fn web_dev_proxy_help_and_browser_url_rewrite() {
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("--proxy") && help_text.contains("--nsh-port"));
+    assert!(help_text.contains("--open"));
 
     // 构造一个打印 `→ open in a browser:` 的测试桩，验证 nsh-build 自动分配内部端口并改写最终展示端口。
     let t = tempfile::tempdir().unwrap();

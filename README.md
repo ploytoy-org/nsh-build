@@ -19,8 +19,10 @@ cargo +nightly install --locked --git https://github.com/ploytoy-org/nsh-build.g
 Web 开发模式需要同源代理后端 API 时，可在 `nsh-build dev web` 中传入 `--proxy`（可重复，未传时行为与直接转发 `nsh run --target web` 完全一致）：
 
 ~~~sh
-nsh-build dev web --port 5173 --proxy /api=http://127.0.0.1:9999
+nsh-build dev web --port 9999 --proxy /api=http://127.0.0.1:19999 --open
 ~~~
+
+可选参数 `--open` 仅在代理模式下生效，放在 `--` 之前。NSH 首次输出 Web 就绪提示时，系统默认浏览器会打开代理入口（本例为 `http://127.0.0.1:9999/`）。热更新不会重复打开。若自动打开失败，开发服务会继续运行，可手动访问终端显示的地址。省略 `--open` 时只显示地址。
 
 开启 `--proxy` 后，`nsh-build` 会自动为内部 `nsh run --target web` 分配空闲端口（也可用 `--nsh-port` 指定），在 `--host`（默认 `127.0.0.1`）与 `--port`（默认 `5173`）上启动同源 HTTP/1.1 + WebSocket 反向代理（保留 `Host` 头以兼容同源校验），并将终端里的浏览器打开地址改写为正确的代理入口地址。`--` 之后的参数仍原样透传给 `nsh run --target web`。
 

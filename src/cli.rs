@@ -125,7 +125,7 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                 }
                 if verb == "dev" && target == Some("web") {
                     println!(
-                        "nsh-build dev web [--host <HOST>] [--port <PORT>] [--nsh-port <PORT>] [--proxy <PREFIX>=<TARGET>]... [-- NSH 参数]\n  --proxy <PREFIX>=<TARGET>  开启开发反向代理，将指定路径前缀转发到后端（可重复，如 /api=http://127.0.0.1:9999）\n  --host <HOST>              代理监听地址（默认 127.0.0.1，仅配合 --proxy）\n  --port <PORT>              代理监听端口（默认 5173，仅配合 --proxy）\n  --nsh-port <PORT>          内部 NSH Web 服务端口（默认自动分配空闲端口，仅配合 --proxy）"
+                        "nsh-build dev web [--host <HOST>] [--port <PORT>] [--nsh-port <PORT>] [--proxy <PREFIX>=<TARGET>]... [--open] [-- NSH 参数]\n  --proxy <PREFIX>=<TARGET>  开启开发反向代理，将指定路径前缀转发到后端（可重复，如 /api=http://127.0.0.1:9999）\n  --open                     Web 服务首次就绪时用默认浏览器打开代理入口（仅配合 --proxy）\n  --host <HOST>              代理监听地址（默认 127.0.0.1，仅配合 --proxy）\n  --port <PORT>              代理监听端口（默认 5173，仅配合 --proxy）\n  --nsh-port <PORT>          内部 NSH Web 服务端口（默认自动分配空闲端口，仅配合 --proxy）"
                     );
                     return Ok(ExitCode::SUCCESS);
                 }

@@ -9,10 +9,11 @@ pub fn platform(target: &str) -> Result<&'static str> {
         "win" | "windows" => Ok("windows"),
         "mac" | "macos" => Ok("macos"),
         "linux" => Ok("linux"),
+        "web" => Ok("web"),
         _ => bail!("未知平台 {target}"),
     }
 }
-fn run_target(verb: &str, target: &str) -> Result<&'static str> {
+pub(crate) fn run_target(verb: &str, target: &str) -> Result<&'static str> {
     if target == "gpui" {
         ensure!(
             verb == "dev",

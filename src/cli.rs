@@ -16,7 +16,7 @@ struct Cli {
 }
 #[derive(Args)]
 struct TargetArgs {
-    /// ios、android、macos、windows、linux、gpui（仅 dev）。省略时使用当前桌面
+    /// ios、android、macos、windows、linux、web、gpui（仅 dev）。省略时使用当前桌面
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     target_and_options: Vec<OsString>,
 }
@@ -31,7 +31,7 @@ enum Action {
         #[arg(long)]
         dry_run: bool,
     },
-    /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --managed、--verbose、--no-logs
+    /// 运行桌面或 Web 应用，或选择移动设备启动 Debug 并跟随日志。移动端可加 --managed、--verbose、--no-logs
     #[command(alias = "run")]
     Dev(TargetArgs),
     /// 构建 Release 应用。移动端在交互终端选择设备并安装，可加 --no-install、--keep-symbols、--verbose
@@ -48,7 +48,7 @@ enum Action {
     /// 按目标检查原生依赖，可能运行 Cargo 描述构建，不安装应用
     Inspect(nsh::inspect::Inspect),
     #[command(hide = true)]
-    Native(nsh::Native),
+    Native(Box<nsh::Native>),
 }
 pub fn run() -> Result<ExitCode> {
     run_inner(false)
@@ -123,7 +123,9 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                     );
                     return Ok(ExitCode::SUCCESS);
                 }
-                println!("nsh-build {verb} [ios|android|macos|windows|linux|gpui] [-- NSH 参数]");
+                println!(
+                    "nsh-build {verb} [ios|android|macos|windows|linux|web|gpui] [-- NSH 参数]"
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(os) = mobile(target) {

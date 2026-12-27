@@ -44,9 +44,31 @@ struct Target {
     kind: Vec<String>,
 }
 
+pub(super) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next()
+            && let Prefix::VerbatimDisk(disk) = prefix.kind()
+        {
+            let mut stripped = PathBuf::from(format!("{}:\\", disk as char));
+            for component in components {
+                if component != Component::RootDir {
+                    stripped.push(component);
+                }
+            }
+            return Ok(stripped);
+        }
+    }
+    Ok(path)
+}
+
 impl Package {
     fn library(&self) -> Result<PathBuf> {
-        self.targets
+        let src = &self
+            .targets
             .iter()
             .find(|t| {
                 t.kind.iter().any(|k| {
@@ -57,9 +79,8 @@ impl Package {
                 })
             })
             .context("重定向包缺少库入口")?
-            .src_path
-            .canonicalize()
-            .context("无法验证重定向包库入口")
+            .src_path;
+        canonical(src).context("无法验证重定向包库入口")
     }
 }
 
@@ -104,7 +125,7 @@ fn metadata(dir: &Path, target: Option<&str>) -> Result<Metadata> {
 }
 
 pub(crate) fn resolve_graph(runner: &Path, triple: &str) -> Result<ResolvedGraph> {
-    let runner = runner.canonicalize().context("找不到 Cargo runner")?;
+    let runner = canonical(runner).context("找不到 Cargo runner")?;
     parse(&runner, triple, metadata(&runner, Some(triple))?)
 }
 
@@ -188,7 +209,7 @@ fn original_package(root: &Path, package: &Package, dir: &Path) -> Result<Packag
     let marker = dir.join("nsh-source-dir");
     ensure!(
         dir.file_name() == Some(name.as_ref())
-            && dir.canonicalize()? == dir
+            && canonical(dir)? == dir
             && !package.manifest_path.is_symlink()
             && !marker.is_symlink(),
         "重定向包 {name} 的生成目录或标记无效"
@@ -207,9 +228,8 @@ fn original_package(root: &Path, package: &Package, dir: &Path) -> Result<Packag
                 == Some(expected.as_str()),
         "重定向包 {name} 的来源标记与生成清单不一致"
     );
-    let manifest = manifest
-        .canonicalize()
-        .with_context(|| format!("找不到重定向包 {name} 的原清单"))?;
+    let manifest =
+        canonical(&manifest).with_context(|| format!("找不到重定向包 {name} 的原清单"))?;
     ensure!(
         !manifest.starts_with(root.join(".nsh/rust-describe")),
         "重定向包 {name} 的来源形成循环"
@@ -217,11 +237,7 @@ fn original_package(root: &Path, package: &Package, dir: &Path) -> Result<Packag
     let packages = metadata(&original, None)?.packages;
     let source = packages
         .into_iter()
-        .find(|p| {
-            p.manifest_path
-                .canonicalize()
-                .is_ok_and(|path| path == manifest)
-        })
+        .find(|p| canonical(&p.manifest_path).is_ok_and(|path| path == manifest))
         .with_context(|| format!("无法确认重定向包 {name} 的原清单"))?;
     ensure!(
         source.name == *name && source.version == package.version,

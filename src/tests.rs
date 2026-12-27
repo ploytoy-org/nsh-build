@@ -291,7 +291,7 @@ fn android_gradle_root_may_have_a_different_absolute_spelling() {
             &root,
             Platform::Android,
             "debug",
-            &root.join("foo/..").join(suffix)
+            &tmp.path().join("foo").join("..").join(suffix)
         )
         .is_err()
     );
@@ -517,4 +517,27 @@ nsh-core = { git = "https://example.com/nsh.git", rev = "abc123" }
         crates_io["nsh-core"]["git"].as_str().unwrap(),
         "https://example.com/nsh.git"
     );
+}
+
+#[test]
+fn non_mobile_platforms_include_desktop_and_web() {
+    assert_eq!(desktop::platform("win").unwrap(), "windows");
+    assert_eq!(desktop::platform("windows").unwrap(), "windows");
+    assert_eq!(desktop::platform("mac").unwrap(), "macos");
+    assert_eq!(desktop::platform("macos").unwrap(), "macos");
+    assert_eq!(desktop::platform("linux").unwrap(), "linux");
+    assert_eq!(desktop::platform("web").unwrap(), "web");
+    assert!(desktop::platform("gpui").is_err());
+    assert!(desktop::platform("unknown").is_err());
+
+    assert_eq!(desktop::run_target("dev", "gpui").unwrap(), "gpui");
+    assert!(desktop::run_target("build", "gpui").is_err());
+    assert!(desktop::run_target("package", "gpui").is_err());
+
+    for verb in ["dev", "build", "package"] {
+        assert_eq!(desktop::run_target(verb, "web").unwrap(), "web");
+        assert_eq!(desktop::run_target(verb, "win").unwrap(), "windows");
+        assert_eq!(desktop::run_target(verb, "mac").unwrap(), "macos");
+        assert_eq!(desktop::run_target(verb, "linux").unwrap(), "linux");
+    }
 }

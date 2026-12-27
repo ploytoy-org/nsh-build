@@ -28,7 +28,7 @@ edition = "2024"
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap().join("应用 测试");
+    let root = graph::canonical(temp.path()).unwrap().join("应用 测试");
     let runner = root.join(".nsh/mobile/android/debug");
     fs::create_dir_all(&runner).unwrap();
     fs::write(root.join("nsh.json"), r#"{"version":"1.0.0"}"#).unwrap();

@@ -38,6 +38,7 @@ impl Platform {
 mod cli;
 mod desktop;
 mod doctor;
+mod web_proxy;
 pub use cli::{run, run_cli};
 
 fn nsh_build_id() -> Result<String> {

@@ -35,6 +35,16 @@ pub fn run(root: &Path, verb: &str, target: Option<&str>, args: &[OsString]) -> 
         None if verb == "dev" => std::env::consts::OS,
         _ => run_target(verb, target.unwrap_or(std::env::consts::OS))?,
     };
+    if verb == "dev" && platform == "web" {
+        if let Some(proxy) = crate::web_proxy::parse_options(args)? {
+            return crate::web_proxy::run(root, proxy);
+        }
+    } else {
+        ensure!(
+            !crate::web_proxy::has_proxy_flags(args),
+            "--proxy / --nsh-port 仅支持 dev web"
+        );
+    }
     let mut cmd = Command::new("nsh");
     cmd.current_dir(root).arg(action);
     if verb != "dev" || target.is_some() {

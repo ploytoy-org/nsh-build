@@ -16,6 +16,14 @@ cargo +nightly install --locked --git https://github.com/ploytoy-org/nsh-build.g
 
 `nsh-build dev` 在本机转发 `nsh run`（支持 `macos`、`windows`、`linux`、`web`、`gpui` 及 `mac`/`win` 简写）。`run` 是 `dev` 的别名。桌面与 Web 的 `build` 与 `package` 都直接转发 `nsh package --target <平台>`（含 macOS 签名参数在内的默认行为均跟随当前 NSH CLI，例如 `nsh-build package macos -- --sign -`、`nsh-build package linux -- --format deb` 或 `nsh-build package web -- --out dist/web`）。移动端使用下方独立工程。
 
+Web 开发模式需要同源代理后端 API 时，可在 `nsh-build dev web` 中传入 `--proxy`（可重复，未传时行为与直接转发 `nsh run --target web` 完全一致）：
+
+~~~sh
+nsh-build dev web --port 5173 --proxy /api=http://127.0.0.1:9999
+~~~
+
+开启 `--proxy` 后，`nsh-build` 会自动为内部 `nsh run --target web` 分配空闲端口（也可用 `--nsh-port` 指定），在 `--host`（默认 `127.0.0.1`）与 `--port`（默认 `5173`）上启动同源 HTTP/1.1 + WebSocket 反向代理（保留 `Host` 头以兼容同源校验），并将终端里的浏览器打开地址改写为正确的代理入口地址。`--` 之后的参数仍原样透传给 `nsh run --target web`。
+
 桌面与 Web 命令启动时会在标准错误流显示转发的命令和平台。在 macOS 和 Linux 交互终端中，如果官方 CLI 在 3 秒内没有输出进度，会显示等待秒数，收到第一段标准错误输出后自动清除计时。Windows、重定向日志或无法创建伪终端时只加启动提示。可追加 `--verbose` 查看编译日志，依赖解析期间仍可能没有详细输出。
 
 新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配以 NSH 的 Rust standalone 工程为准。

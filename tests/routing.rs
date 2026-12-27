@@ -181,6 +181,10 @@ fn reject_override() {
         "doctor web --managed",
         "--project-root . dev",
         "native ios --protocol 2",
+        "package web --proxy /api=http://127.0.0.1:9999",
+        "build web --proxy /api=http://127.0.0.1:9999",
+        "dev win --proxy /api=http://127.0.0.1:9999",
+        "dev web --nsh-port 18799",
     ] {
         let (_t, mut c) = fixture();
         let o = c.args(args.split_whitespace()).output().unwrap();
@@ -341,6 +345,107 @@ fn no_platform_forwards_explicit_help() {
     assert_eq!(o.status.code(), Some(37), "{o:?}");
     assert_eq!(o.stdout, b"run --help ");
     assert!(o.stderr.is_empty());
+}
+
+#[test]
+fn web_dev_proxy_help_and_browser_url_rewrite() {
+    let (_t, mut help_cli) = fixture();
+    let help = help_cli.args(["dev", "web", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--proxy") && help_text.contains("--nsh-port"));
+
+    // 构造一个打印 `→ open in a browser:` 的测试桩，验证 nsh-build 自动分配内部端口并改写最终展示端口。
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    fs::write(
+        root.join("nsh.json"),
+        r#"{"name":"Example","id":"org.example.app","version":"1.0.0","build":1,"rust":"app"}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let path_env = {
+        use std::os::unix::fs::PermissionsExt;
+        let nsh = root.join("nsh");
+        fs::write(
+            &nsh,
+            r#"#!/bin/sh
+port=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--port" ]; then port="$a"; fi
+  prev="$a"
+done
+echo "→ open in a browser: http://127.0.0.1:${port}/"
+echo "  on this network: http://192.168.56.1:${port}/"
+exit 37
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&nsh, fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{}:/usr/bin:/bin", root.display())
+    };
+    #[cfg(windows)]
+    let path_env = {
+        let src = root.join("nsh_url.rs");
+        let exe = root.join("nsh.exe");
+        fs::write(
+            &src,
+            r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut port = String::new();
+    for pair in args.windows(2) {
+        if pair[0] == "--port" {
+            port = pair[1].clone();
+        }
+    }
+    println!("→ open in a browser: http://127.0.0.1:{port}/");
+    println!("  on this network: http://192.168.56.1:{port}/");
+    std::process::exit(37);
+}
+"#,
+        )
+        .unwrap();
+        let status = Command::new("rustc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let system_root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        std::env::join_paths([root.to_path_buf(), system_root.join("System32")]).unwrap()
+    };
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_nsh-build"))
+        .current_dir(root)
+        .env("PATH", path_env)
+        .args([
+            "dev",
+            "web",
+            "--port",
+            &proxy_port.to_string(),
+            "--proxy",
+            "/api=http://127.0.0.1:9999",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(37), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "→ open in a browser: http://127.0.0.1:{proxy_port}/"
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("/api -> http://127.0.0.1:9999"), "{stdout}");
+    assert!(!stdout.contains("on this network:"), "{stdout}");
 }
 
 #[cfg(unix)]
